@@ -1050,6 +1050,18 @@ async function claimDailyPointsOnce({
         secure: true,
         sameSite: "Lax",
       },
+      {
+        // fork 补丁（2026-12-27）：官网网页版判登录态读的是 xhx_token cookie
+        // （页面 JS 的 c4()：现代浏览器只认 xhx_token，raccoon_token 仅在
+        // visitor/refresh 分支用）。只设 raccoon_token 时 /work/home 显示
+        // 「注册/登录」，「领取积分」按钮根本不出现 ⇒ 自动领取走到回退流程。
+        name: "xhx_token",
+        value: token,
+        domain: ".xiaohuanxiong.com",
+        path: "/",
+        secure: true,
+        sameSite: "Lax",
+      },
     ]
     const refreshToken = String(refresh || "").trim().replace(/^Bearer\s+/i, "")
     if (refreshToken) cookies.push({ ...cookies[0], name: "raccoon_refresh_token", value: refreshToken })
@@ -1059,11 +1071,17 @@ async function claimDailyPointsOnce({
     try {
       await page.goto(`${site}/work/home`, { waitUntil: "domcontentloaded", timeout: 45_000 })
       await dismissBlockingNotices(page)
-      if (await needsManualTerms(page)) {
+      // fork 补丁（2026-12-27）：未同意「附加服务条款」的账号会被整页重定向到
+      // /agreement（标题「确认协议 | 商汤小浣熊」，不是 dialog，needsManualTerms 认不出）。
+      let agreementPage = false
+      try { agreementPage = /^\/agreement\b/.test(new URL(page.url()).pathname) } catch {}
+      if ((await needsManualTerms(page)) || agreementPage) {
         return {
           outcome: "captcha",
           manualAction: "terms",
-          message: "小浣熊要求先处理附加服务条款；插件不会代为同意。请在网页中自行阅读和处理，然后重新签到。",
+          message: agreementPage
+            ? "小浣熊要求先同意《RaccoonWork 附加服务条款》（账号被重定向到网页版 /agreement 确认协议页）；插件不会代为同意。请打开 https://www.xiaohuanxiong.com/work 自行阅读并确认协议后再签到。"
+            : "小浣熊要求先处理附加服务条款；插件不会代为同意。请在网页中自行阅读和处理，然后重新签到。",
         }
       }
       if (!manual) {
