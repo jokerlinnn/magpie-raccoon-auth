@@ -586,6 +586,35 @@ async function needsManualTerms(page) {
   return page.evaluate(`(${additionalTermsDocument})(document)`).catch(() => false)
 }
 
+// ── fork 新增（2026-12-27）：自动同意《RaccoonWork 附加服务条款》 ─────────
+//
+// 未同意条款的账号打开 /work 会被整页重定向到 /agreement（「确认协议」页）：
+// 勾选框是 button[role="checkbox"]，主按钮文案是「登录」（点击后跳 /work/home）。
+// 用户授权本 fork 自动勾选并确认（RACCOON_AUTO_AGREE=0 可关掉，回到「提示手动」）。
+export async function acceptAdditionalTerms(page, { timeoutMs = 15_000 } = {}) {
+  try {
+    const checkbox = page.locator('button[role="checkbox"], input[type="checkbox"], [role="checkbox"]').first()
+    if ((await checkbox.count()) > 0) {
+      const checked = await checkbox.getAttribute("aria-checked").catch(() => null)
+      const native = await checkbox.isChecked?.().catch(() => null)
+      if (checked !== "true" && native !== true) await checkbox.click({ timeout: 5_000 })
+    }
+    await page.waitForTimeout(300)
+    const confirm = page.getByRole("button", { name: /登录|确认|同意/ }).first()
+    if ((await confirm.count()) > 0) await confirm.click({ timeout: 5_000 })
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      await page.waitForTimeout(250)
+      let path = ""
+      try { path = new URL(page.url()).pathname } catch {}
+      if (!/^\/agreement\b/.test(path)) return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
 async function prepareClaim(page, access) {
   const response = await page.evaluate(async (token) => {
     try {
@@ -1073,15 +1102,23 @@ async function claimDailyPointsOnce({
       await dismissBlockingNotices(page)
       // fork 补丁（2026-12-27）：未同意「附加服务条款」的账号会被整页重定向到
       // /agreement（标题「确认协议 | 商汤小浣熊」，不是 dialog，needsManualTerms 认不出）。
+      // 默认由 Playwright 自动勾选并确认（用户授权）；RACCOON_AUTO_AGREE=0 时回到提示手动。
       let agreementPage = false
       try { agreementPage = /^\/agreement\b/.test(new URL(page.url()).pathname) } catch {}
+      if (agreementPage && process.env.RACCOON_AUTO_AGREE !== "0") {
+        const agreed = await acceptAdditionalTerms(page)
+        if (agreed) {
+          await dismissBlockingNotices(page)
+          agreementPage = false
+        }
+      }
       if ((await needsManualTerms(page)) || agreementPage) {
         return {
           outcome: "captcha",
           manualAction: "terms",
           message: agreementPage
-            ? "小浣熊要求先同意《RaccoonWork 附加服务条款》（账号被重定向到网页版 /agreement 确认协议页）；插件不会代为同意。请打开 https://www.xiaohuanxiong.com/work 自行阅读并确认协议后再签到。"
-            : "小浣熊要求先处理附加服务条款；插件不会代为同意。请在网页中自行阅读和处理，然后重新签到。",
+            ? "小浣熊要求先同意《RaccoonWork 附加服务条款》（账号被重定向到网页版 /agreement 确认协议页）；自动同意未成功。请打开 https://www.xiaohuanxiong.com/work 自行阅读并确认协议后再签到。"
+            : "小浣熊要求先处理附加服务条款；请在网页中自行阅读和处理，然后重新签到。",
         }
       }
       if (!manual) {

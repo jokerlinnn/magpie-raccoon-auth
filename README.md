@@ -7,6 +7,7 @@ OpenCode & Magpie provider plugin for **SenseTime Raccoon (商汤小浣熊, `xia
 > [5115qwq/magpie-raccoon](https://github.com/5115qwq/magpie-raccoon)（MIT）的 claim-worker：用 `playwright-core` 驱动本机已安装的 Chrome/Edge
 > 打开小浣熊官网页面，自动把阿里云滑块拖到最右，由官网页面自己完成 `prepare` / `daily-claim`。
 > 失败按账号退避（30 分钟 → 1 小时 → 2 小时 → 4 小时），连续 3 个账号被验证码拒绝则全局暂停 30 分钟；浏览器操作全局串行。
+> 未同意《RaccoonWork 附加服务条款》的账号会被重定向到 `/agreement`，默认由 Playwright 自动勾选并确认（`RACCOON_AUTO_AGREE=0` 关掉，回到提示手动）。
 > 环境变量 `RACCOON_AUTO_CLAIM=0` 可关闭自动领取，回到官方行为（只提示去网页手动领）。
 >
 > **Fork note (0.1.47)**: adds automatic daily-credit claiming on top of the official 0.1.46. When
