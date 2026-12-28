@@ -2471,22 +2471,126 @@ async function browserSignIn(timeoutMs = 10 * 60 * 1000) {
   }
 }
 
-function manualSignIn() {
-  const state = randomUUID()
-  const url = buildAuthorizeUrl(state)
+/**
+ * 把一次粘贴拆成若干条「Token 或回调链接」。
+ *
+ * 一行一条（空行忽略）。单行输入框里粘贴多行时，浏览器可能把换行折成空格，
+ * 所以一行里也按空白拆（JWT 与回调链接里都不含空白）。整段是一个 JSON
+ * 对象（或数组）就整段当一条（JSON 里可以有空格）。
+ *
+ * @param {string} raw
+ * @returns {string[]}
+ */
+function splitPastedTokens(raw) {
+  const text = String(raw ?? "").trim()
+  if (!text) return []
+  if (text.startsWith("{") || text.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(text)
+      if (Array.isArray(parsed)) {
+        return parsed.map((o) => (typeof o === "string" ? o : JSON.stringify(o))).filter(Boolean)
+      }
+      if (parsed && typeof parsed === "object") return [text]
+    } catch {
+      // 不是一整段 JSON：按行拆
+    }
+  }
+  /** @type {string[]} */
+  const out = []
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim()
+    if (!t) continue
+    if (t.startsWith("{")) {
+      out.push(t)
+      continue
+    }
+    for (const part of t.split(/\s+/)) if (part) out.push(part)
+  }
+  return out
+}
+
+/** 宿主 save() 写进 plugin-auth.json 的 body：{type:"oauth", refresh, access, expires, …extra}。 */
+function authBodyOf(result) {
+  const { type: _type, provider: _provider, refresh, access, expires, ...extra } = result ?? {}
+  return { type: "oauth", refresh, access, expires, ...extra }
+}
+
+/**
+ * 手动粘贴登录：一条或多条（每行一个 Token / 回调链接）。
+ *
+ * 第 1 条返回给宿主按正常登录保存；其余用 `client.auth.set` 写到
+ * `raccoon#<6位>`（宿主一次登录只保存一个账号）。
+ */
+async function importPastedSignIns(raw, { client } = {}) {
+  const items = splitPastedTokens(raw)
+  if (items.length === 0) return { type: "failed", error: "请输入回调链接或 Token" }
+
+  /** @type {any[]} */
+  const successes = []
+  /** @type {string[]} */
+  const failures = []
+  const seen = new Set()
+  for (const item of items) {
+    try {
+      const parsed = parseCallbackInput(item)
+      const tokens = parsed.direct ? parsed.direct : await exchangeAuthCode(parsed.code)
+      const ok = await toSuccessAuth(tokens.access, tokens.refresh)
+      const key = String(ok.uid || ok.access || item)
+      if (seen.has(key)) continue
+      seen.add(key)
+      successes.push(ok)
+    } catch (e) {
+      failures.push(String(e?.message ?? e))
+    }
+  }
+  if (successes.length === 0) {
+    return { type: "failed", error: failures[0] || "没认出有效的 Token 或回调链接" }
+  }
+
+  let written = 0
+  /** @type {string[]} */
+  const writeErrors = []
+  if (successes.length > 1) {
+    if (typeof client?.auth?.set === "function") {
+      for (const extra of successes.slice(1)) {
+        // 宿主 freshKey 的形状：`raccoon#<6 位>`（必须带 #，裸 `raccoon` 会被 keyFor 改写成当前登录键）
+        const key = `${PROVIDER_ID}#${randomBytes(3).toString("hex")}`
+        try {
+          await client.auth.set({ path: { id: key }, body: authBodyOf(extra) })
+          written++
+        } catch (e) {
+          writeErrors.push(String(e?.message ?? e))
+        }
+      }
+    } else {
+      writeErrors.push(`当前宿主不支持批量写入，只导入了第 1 条（其余 ${successes.length - 1} 条未保存）`)
+    }
+  }
+
+  if (successes.length > 1 || failures.length > 0 || writeErrors.length > 0) {
+    const parts = [`已导入 ${1 + written} 个账号`]
+    if (failures.length > 0) parts.push(`跳过 ${failures.length} 条（${failures.slice(0, 3).join("；")}）`)
+    if (writeErrors.length > 0) parts.push(writeErrors.slice(0, 3).join("；"))
+    const message = parts.join("；")
+    const variant = failures.length > 0 || writeErrors.length > 0 ? "warning" : "info"
+    try {
+      await client?.tui?.showToast?.({ title: "商汤小浣熊", message, variant })
+    } catch {}
+    try {
+      await client?.app?.log?.({ body: { service: PROVIDER_ID, level: variant === "warning" ? "warn" : "info", message } })
+    } catch {}
+  }
+  return successes[0]
+}
+
+function manualSignIn(client) {
   return {
-    url,
+    url: "",
     instructions:
-      "在浏览器完成商汤小浣熊登录后，复制地址栏或弹窗跳转的 office-raccoon://auth/callback?code=... 链接粘贴到下方（也支持直接粘贴 JWT access_token）：",
+      "直接粘贴 Token（JWT access_token）或 office-raccoon://auth/callback?code=... 回调链接，不会打开浏览器。可一次粘贴多个账号：每行一个。",
     method: "code",
     async callback(input) {
-      try {
-        const parsed = parseCallbackInput(input, state)
-        const tokens = parsed.direct ? parsed.direct : await exchangeAuthCode(parsed.code)
-        return await toSuccessAuth(tokens.access, tokens.refresh)
-      } catch (e) {
-        return { type: "failed", error: e?.message ?? String(e) }
-      }
+      return await importPastedSignIns(input, { client })
     },
   }
 }
@@ -2934,7 +3038,7 @@ export const RaccoonAuthPlugin = async ({ client, magpie } = {}) => {
         {
           type: "oauth",
           label: "手动粘贴回调链接或 Token（非短信验证码）",
-          authorize: async () => manualSignIn(),
+          authorize: async () => manualSignIn(client),
         },
         {
           type: "oauth",
@@ -3019,4 +3123,8 @@ export const _internal = {
   autoClaimDaily,
   setAutoClaimRunner,
   resetAutoClaimState,
+  splitPastedTokens,
+  authBodyOf,
+  importPastedSignIns,
+  manualSignIn,
 }

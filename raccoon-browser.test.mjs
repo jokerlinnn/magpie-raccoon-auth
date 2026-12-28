@@ -134,8 +134,76 @@ test("manual callback and token sign-in remain available without a listener", as
   const plugin=await RaccoonAuthPlugin({client:{}})
   const flow=await plugin.auth.methods[2].authorize()
   expect(flow.method).toBe("code")
+  expect(flow.url).toBe("")
   const t=tokens()
   expect(await flow.callback(JSON.stringify(t))).toMatchObject({type:"success",access:t.access_token,refresh:t.refresh_token})
+})
+
+test("manual paste does not open a browser and imports several tokens, one per line", async () => {
+  fakeAuth(req => {
+    if (new URL(req.url).pathname === "/api/web/auth/v1/user_info") return Response.json({code: 0, data: {phone: "13800138000"}})
+    return Response.json({code: 0, data: tokens()})
+  })
+  const writes = []
+  const toasts = []
+  const plugin = await RaccoonAuthPlugin({
+    client: {
+      auth: { set: async (o) => { writes.push(o) } },
+      tui: { showToast: async (o) => { toasts.push(o) } },
+    },
+  })
+  const flow = await plugin.auth.methods[2].authorize()
+  expect(flow.url).toBe("")
+  expect(flow.method).toBe("code")
+  const tok = (sid) => {
+    const claims = Buffer.from(JSON.stringify({sid, exp: Math.floor(Date.now()/1000)+3600})).toString("base64url")
+    return `synthetic.${claims}.signature`
+  }
+  const [a, b, c] = [tok("a1"), tok("a2"), tok("a3")]
+  const result = await flow.callback([a, "", b, c].join("\n"))
+  expect(result).toMatchObject({type: "success", access: a, refresh: ""})
+  expect(writes.length).toBe(2)
+  expect(writes.map(w => w.body.access)).toEqual([b, c])
+  for (const w of writes) {
+    expect(w.path.id).toMatch(/^raccoon#[0-9a-f]{6}$/)
+    expect(w.body).toMatchObject({type: "oauth", refresh: "", access: w.body.access})
+    expect(typeof w.body.expires).toBe("number")
+  }
+  expect(toasts.length).toBe(1)
+  expect(toasts[0].message).toContain("已导入 3 个账号")
+})
+
+test("manual paste splits tokens folded onto one line and skips bad lines", async () => {
+  fakeAuth(req => {
+    if (new URL(req.url).pathname === "/api/web/auth/v1/user_info") return Response.json({code: 0, data: {phone: "13800138000"}})
+    return Response.json({code: 0, data: tokens()})
+  })
+  const writes = []
+  const plugin = await RaccoonAuthPlugin({client: {auth: {set: async (o) => { writes.push(o) }}}})
+  const flow = await plugin.auth.methods[2].authorize()
+  const tok = (sid) => {
+    const claims = Buffer.from(JSON.stringify({sid, exp: Math.floor(Date.now()/1000)+3600})).toString("base64url")
+    return `synthetic.${claims}.signature`
+  }
+  const [a, b] = [tok("b1"), tok("b2")]
+  // a single-line input folds newlines to spaces
+  const ok = await flow.callback(`${a} not-a-token ${b}`)
+  expect(ok).toMatchObject({type: "success", access: a})
+  expect(writes.length).toBe(1)
+  expect(writes[0].body.access).toBe(b)
+  // a repeated token in the same paste is kept once
+  writes.length = 0
+  const dup = await flow.callback(`${a}\n${a}`)
+  expect(dup.type).toBe("success")
+  expect(writes.length).toBe(0)
+})
+
+test("splitPastedTokens: newlines, whitespace, JSON object and array", () => {
+  expect(_internal.splitPastedTokens("a\nb\n\nc")).toEqual(["a", "b", "c"])
+  expect(_internal.splitPastedTokens("a b  c")).toEqual(["a", "b", "c"])
+  expect(_internal.splitPastedTokens('{"access_token":"x","refresh_token":"y"}')).toEqual(['{"access_token":"x","refresh_token":"y"}'])
+  expect(_internal.splitPastedTokens('[{"access_token":"x"},{"access_token":"y"}]')).toEqual(['{"access_token":"x"}', '{"access_token":"y"}'])
+  expect(_internal.splitPastedTokens("  ")).toEqual([])
 })
 
 

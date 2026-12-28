@@ -95,7 +95,7 @@ is kept; user/tool messages, other models and other paths pass through untouched
 
 - **多种登录方式**：
   1. 浏览器 OAuth 授权登录：确认授权后自动返回，无需安装官方桌面客户端，也无需输入短信验证码或粘贴网页地址。
-  2. 手动回调 / Token 备用入口：粘贴 `office-raccoon://auth/callback?code=...` 完整回调链接，或 `access_token` / JSON；普通授权网页地址和单独授权码不能代替完整回调。
+  2. 手动回调 / Token 备用入口：粘贴 `office-raccoon://auth/callback?code=...` 完整回调链接，或 `access_token` / JSON；普通授权网页地址和单独授权码不能代替完整回调。**不会打开浏览器**；可一次粘贴多个账号，**每行一个** Token（或回调链接）——一行里用空格隔开的多个 Token 也能认出（单行输入框把换行折成空格时）。第一个交给宿主保存，其余写入 `raccoon#<6位>` 账号。
   3. 直接只读复用本机商汤小浣熊客户端实时登录态（客户端保存的 `auth.json`：新版在客户端配置目录下的 `agent/config/auth.json`（macOS 为 `~/Library/Application Support/office-raccoon`，Windows 为 `%USERPROFILE%\.office-raccoon`），旧版在 `~/.box-agent/config/auth.json`）。桌面端席位会把登录时读到的 token 保存在自己的账号记录里，因此它不会拿到、也不会**上报**另一个账号的凭据或积分；一旦自己的 token 被拒或用尽，就提示重新登录（客户端自身的 refresh token 依旧不会被动用）。
   4. 手机号 + 密码登录：只用密码接口登录一次，只保留 access token，不保存密码。商汤的密码登录不返回 refresh token，因此 access token 过期后需要重新登录。
 - **Token 自动续期**：浏览器登录账号过期前 5 分钟自动单飞刷新。小浣熊的浏览器登录约 30 天到期，刷新接口会原样返回同一个 Token（#2827）：账号会用到该 Token 到期为止，之后 magpie 会提示重新登录；没有拿到新 Token 时不再当作续期成功（0.1.41）。
