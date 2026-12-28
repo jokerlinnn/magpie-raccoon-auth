@@ -134,7 +134,8 @@ test("manual callback and token sign-in remain available without a listener", as
   const plugin=await RaccoonAuthPlugin({client:{}})
   const flow=await plugin.auth.methods[2].authorize()
   expect(flow.method).toBe("code")
-  expect(flow.url).toBe("")
+  expect(flow.opened).toBe(true)
+  expect(flow.url).toContain("/code/authorize")
   const t=tokens()
   expect(await flow.callback(JSON.stringify(t))).toMatchObject({type:"success",access:t.access_token,refresh:t.refresh_token})
 })
@@ -153,7 +154,8 @@ test("manual paste does not open a browser and imports several tokens, one per l
     },
   })
   const flow = await plugin.auth.methods[2].authorize()
-  expect(flow.url).toBe("")
+  expect(flow.opened).toBe(true)
+  expect(flow.url).toContain("/code/authorize")
   expect(flow.method).toBe("code")
   const tok = (sid) => {
     const claims = Buffer.from(JSON.stringify({sid, exp: Math.floor(Date.now()/1000)+3600})).toString("base64url")

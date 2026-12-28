@@ -2584,10 +2584,15 @@ async function importPastedSignIns(raw, { client } = {}) {
 }
 
 function manualSignIn(client) {
+  const state = randomUUID()
+  const url = buildAuthorizeUrl(state)
   return {
-    url: "",
+    // 链接照旧给出（界面有「复制链接 / 再次打开」按钮），但 opened:true 让
+    // magpie 的 openSignIn 不自动开浏览器（Go: `if w != nil && !st.Opened { openError(w, st.URL) }`）。
+    url,
+    opened: true,
     instructions:
-      "直接粘贴 Token（JWT access_token）或 office-raccoon://auth/callback?code=... 回调链接，不会打开浏览器。可一次粘贴多个账号：每行一个。",
+      "复制上面的登录链接到浏览器完成登录（不会自动打开）。把跳转的 office-raccoon://auth/callback?code=... 链接或 JWT access_token 粘到下面；可一次多个账号，每行一个。",
     method: "code",
     async callback(input) {
       return await importPastedSignIns(input, { client })
