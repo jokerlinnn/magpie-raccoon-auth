@@ -1,8 +1,11 @@
 // 移植自 github.com/5115qwq/magpie-raccoon 的 claim-worker.mjs（MIT License）。
-// 每日积分自动领取：Playwright 驱动本机 Chrome 打开官网页面、自动拖官方滑块。
-import { existsSync, mkdirSync, writeFileSync } from "node:fs"
+// 每日积分自动领取：先试纯算法（Node + jsdom 跑阿里云验证码，见 claim-solver.mjs），
+// 走不通再用 Playwright 驱动本机 Chrome 打开官网页面、自动拖官方滑块。
+import { spawn } from "node:child_process"
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import { homedir } from "node:os"
 import { isAbsolute, join, resolve } from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { fetchWithHostFailover, isVolcWafBlock } from "./host-failover.mjs"
 
 const CLAIM_PATH = "/api/web/points/v2/daily-claim"
@@ -1015,6 +1018,124 @@ export function defaultBrowserChannel(platform = process.platform, env = process
   return chromeCandidates.some((p) => existsSync(p)) ? "chrome" : "msedge"
 }
 
+// ── 纯算法领取（Node + jsdom 跑阿里云验证码，不启动 Chrome） ─────────────────
+// fork 新增（2026-12-28）：移植自本地 cmcc_slider_reverse 的 jsdom 补环境思路。
+// 小浣熊每日领取用阿里云「无痕验证」（SceneId 1pkmy0x3 / prefix hk1r5l）：低风险时
+// 点一下按钮就给出 CaptchaVerifyParam，不用拖滑块；滑块只是无痕失败后的二次挑战。
+// 这一步走不通（没装 node、出滑块、验证码被拒…）就返回 fallback，继续下面的
+// Playwright 流程。RACCOON_ALGORITHM_CLAIM=0 可整段关掉。
+const ALGORITHM_SOLVER_PATH = fileURLToPath(new URL("./claim-solver.mjs", import.meta.url))
+const ALGORITHM_TIMEOUT_MS = 90_000
+
+export function nodeBinaryCandidates(env = process.env) {
+  const list = []
+  if (env.RACCOON_NODE_BIN) list.push(env.RACCOON_NODE_BIN)
+  list.push("node")
+  const home = env.HOME || homedir()
+  list.push(
+    join(home, ".local/bin/node"),
+    join(home, ".local/share/nodejs/current/bin/node"),
+    join(home, ".volta/bin/node"),
+    "/opt/homebrew/bin/node",
+    "/usr/local/bin/node",
+  )
+  // nvm / fnm 装的 node（版本目录名倒序，新版本优先）
+  for (const base of [join(home, ".nvm/versions/node"), join(home, ".fnm/node-versions")]) {
+    try {
+      for (const dir of readdirSync(base).sort().reverse()) list.push(join(base, dir, "bin/node"))
+    } catch {}
+  }
+  if (process.platform === "win32") {
+    const programFiles = env.ProgramFiles || env.PROGRAMFILES || "C:\\Program Files"
+    list.push(join(programFiles, "nodejs", "node.exe"), join(programFiles, "nodejs", "node"))
+    if (env.LOCALAPPDATA) list.push(join(env.LOCALAPPDATA, "Programs", "nodejs", "node.exe"))
+  }
+  return [...new Set(list)].filter((candidate) => candidate === "node" || existsSync(candidate))
+}
+
+// parseAlgorithmOutput 取 claim-solver 输出里最后一行 JSON（带 outcome 字段）
+export function parseAlgorithmOutput(stdout) {
+  const lines = String(stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index]
+    if (!line.startsWith("{")) continue
+    try {
+      const value = JSON.parse(line)
+      if (value && typeof value === "object" && typeof value.outcome === "string") return value
+    } catch {}
+  }
+  return null
+}
+
+// 纯算法结果的成功三态（claimed / done / inactive）；其余一律交回 Playwright
+export function algorithmClaimResult(result) {
+  if (!result || typeof result !== "object") return null
+  if (result.outcome === "claimed" || result.outcome === "done" || result.outcome === "inactive") {
+    const { ok: _ok, ...rest } = result
+    return rest
+  }
+  return null
+}
+
+function runAlgorithmProcess(bin, { env, timeoutMs }) {
+  return new Promise((resolve) => {
+    let child
+    try {
+      child = spawn(bin, [ALGORITHM_SOLVER_PATH], { env, stdio: ["ignore", "pipe", "pipe"] })
+    } catch (error) {
+      resolve({ spawnError: error })
+      return
+    }
+    let stdout = ""
+    let stderr = ""
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try { child.kill("SIGKILL") } catch {}
+      resolve(value)
+    }
+    const timer = setTimeout(() => finish({ timedOut: true, stdout, stderr }), timeoutMs)
+    child.stdout?.on("data", (chunk) => { stdout += chunk })
+    child.stderr?.on("data", (chunk) => { stderr = (stderr + chunk).slice(-4000) })
+    child.on("error", (error) => finish({ spawnError: error }))
+    child.on("close", (code) => finish({ code, stdout, stderr }))
+  })
+}
+
+// runAlgorithmClaim 用本机 node 跑 claim-solver.mjs；没有可用的 node / 脚本失败时返回 fallback
+export async function runAlgorithmClaim({ access, origin, timeoutMs = Number(process.env.RACCOON_ALGORITHM_TIMEOUT_MS) || ALGORITHM_TIMEOUT_MS } = {}) {
+  const token = String(access || "").trim().replace(/^Bearer\s+/i, "")
+  const site = String(origin || process.env.RACCOON_CLAIM_ORIGIN || "https://xiaohuanxiong.com").replace(/\/+$/, "")
+  if (!token) return { ok: false, outcome: "fallback", reason: "no-token" }
+  const env = { ...process.env, RACCOON_ACCESS_TOKEN: token, RACCOON_CLAIM_ORIGIN: site }
+  let lastError = null
+  for (const bin of nodeBinaryCandidates()) {
+    const run = await runAlgorithmProcess(bin, { env, timeoutMs })
+    if (run.spawnError) {
+      lastError = run.spawnError
+      continue
+    }
+    if (run.timedOut) return { ok: false, outcome: "fallback", reason: "timeout", message: `claim-solver（${bin}）超时` }
+    const parsed = parseAlgorithmOutput(run.stdout)
+    if (parsed) return parsed
+    return {
+      ok: false,
+      outcome: "fallback",
+      reason: "solver-failed",
+      ...(run.code !== undefined ? { code: run.code } : {}),
+      message: String(run.stderr || "").trim().slice(-300) || "claim-solver 无输出",
+    }
+  }
+  return { ok: false, outcome: "fallback", reason: "no-node", message: String(lastError?.message || "找不到 node 可执行文件") }
+}
+
+let algorithmClaimRunner = runAlgorithmClaim
+export function setAlgorithmClaimRunner(fn) {
+  algorithmClaimRunner = typeof fn === "function" ? fn : runAlgorithmClaim
+}
+
 async function claimDailyPointsOnce({
   access,
   refresh = "",
@@ -1043,6 +1164,27 @@ async function claimDailyPointsOnce({
     }
     if (qualification?.enabled !== true || qualification.status !== "claimable") {
       return { outcome: "inactive", availablePoints: before.available_points }
+    }
+  }
+
+  // 先用纯算法（Node + jsdom，不开浏览器）领取；成功/已领/不可领直接返回，其余交给 Playwright
+  if (!manual && process.env.RACCOON_ALGORITHM_CLAIM !== "0") {
+    let algorithm = null
+    try {
+      algorithm = await algorithmClaimRunner({ access: token, origin: site, onDiagnostic })
+    } catch (error) {
+      reportDiagnostic(onDiagnostic, "algorithm-error", { code: error?.code, error })
+    }
+    const settled = algorithmClaimResult(algorithm)
+    if (settled) {
+      reportDiagnostic(onDiagnostic, "algorithm-result", { outcome: settled.outcome })
+      return settled
+    }
+    if (algorithm) {
+      reportDiagnostic(onDiagnostic, "algorithm-fallback", {
+        ...(algorithm.code !== undefined ? { code: Number(algorithm.code) || undefined } : {}),
+        error: algorithm.reason || algorithm.message || "algorithm-fallback",
+      })
     }
   }
 

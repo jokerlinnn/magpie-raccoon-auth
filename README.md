@@ -16,6 +16,20 @@ OpenCode & Magpie provider plugin for **SenseTime Raccoon (商汤小浣熊, `xia
 > page and drag the Aliyun slider, so the page itself runs `prepare` / `daily-claim`. Failures back off per
 > account (30m → 1h → 2h → 4h) and 3 rejected accounts in a row pause claiming globally for 30 minutes.
 > `RACCOON_AUTO_CLAIM=0` turns it off (official behaviour: only tell the user to claim by hand).
+>
+> **0.2.0 起：先走纯算法（不启动浏览器）**。自动领取会先在子进程里用本机 `node` + `jsdom` 跑官方阿里云验证码 SDK
+> （`claim-solver.mjs`，思路移植自本地 `cmcc_slider_reverse` 的 jsdom 补环境解法）：小浣熊用的是阿里云「无痕验证」
+> （`SceneId=1pkmy0x3`、`prefix=hk1r5l`），低风险时点一下按钮就拿到 `CaptchaVerifyParam`，直接提交 `daily-claim`。
+> 需要本机有 Node 18+（插件依赖里的 `jsdom` 由 bun 安装）；找不到 node、需要拖滑块二次挑战、验证码被拒等情况会自动退回
+> 下面的 Playwright 流程。`RACCOON_ALGORITHM_CLAIM=0` 关掉纯算法，`RACCOON_NODE_BIN` 指定 node 路径，
+> `RACCOON_ALGORITHM_TIMEOUT_MS` 调超时（默认 90s）。
+>
+> **Since 0.2.0**: automatic claiming first runs a pure-algorithm path (Node + jsdom, no browser) in a child
+> process via `claim-solver.mjs` (jsdom shim ported from the local `cmcc_slider_reverse` project): Raccoon uses
+> Aliyun's traceless captcha (`SceneId=1pkmy0x3`, `prefix=hk1r5l`), so when the risk is low a click yields the
+> `CaptchaVerifyParam` straight away. Falls back to the Playwright flow below when node is missing, a slider
+> challenge appears, or the captcha is rejected. `RACCOON_ALGORITHM_CLAIM=0` disables it, `RACCOON_NODE_BIN`
+> picks the node binary, `RACCOON_ALGORITHM_TIMEOUT_MS` overrides the 90s timeout.
 
 
 > **Unofficial, and the account risk is yours.** SenseTime acts on accounts it sees used outside its own client: it has answered with a temporary restriction ("检测到异常调用或非官方客户端访问", code `200109`), and since 2026-12-23 users report accounts whose every chat is refused (403, code `200114`), Raccoon's own desktop client included ([#2917](https://github.com/magpie-community/plugins/issues/2917)). The plugin can't undo either. Use an account you can afford to lose.

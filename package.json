@@ -1,6 +1,6 @@
 {
   "name": "magpie-raccoon-auth",
-  "version": "0.1.49",
+  "version": "0.2.0",
   "description": "OpenCode & Magpie provider plugin for SenseTime Raccoon (商汤小浣熊, xiaohuanxiong.com) 本 fork 额外移植 5115qwq/magpie-raccoon 的自动领取：Playwright 自动拖阿里云滑块完成每日积分领取（Daily check-in auto claim）。",
   "type": "module",
   "main": "./opencode.mjs",
@@ -13,7 +13,8 @@
     "opencode2.mjs",
     "README.md",
     "claim-worker.mjs",
-    "host-failover.mjs"
+    "host-failover.mjs",
+    "claim-solver.mjs"
   ],
   "keywords": [
     "opencode",
@@ -36,6 +37,7 @@
     "url": "git+https://github.com/jokerlinnn/magpie-raccoon-auth.git"
   },
   "dependencies": {
+    "jsdom": "^24.1.3",
     "playwright-core": "1.66.0"
   }
 }
