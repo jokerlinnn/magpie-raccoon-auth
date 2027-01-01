@@ -30,6 +30,14 @@ OpenCode & Magpie provider plugin for **SenseTime Raccoon (商汤小浣熊, `xia
 > `CaptchaVerifyParam` straight away. Falls back to the Playwright flow below when node is missing, a slider
 > challenge appears, or the captcha is rejected. `RACCOON_ALGORITHM_CLAIM=0` disables it, `RACCOON_NODE_BIN`
 > picks the node binary, `RACCOON_ALGORITHM_TIMEOUT_MS` overrides the 90s timeout.
+>
+> **0.2.1 修复**：额度/积分读取（`apiGetJson`）改走 `fetchWithHostFailover` 双域容错。此前它只请求 `www.xiaohuanxiong.com`，
+> 2027-01 起该域名的 points 接口被火山 WAF 拦成 403（`x-tt-system-error: 3`，裸域 `xiaohuanxiong.com` 正常），
+> 导致余额/账单/签到窗口全部读不到、路由拿不到 `runsOutAt` 而过早烧普通积分。
+>
+> **0.2.1 fix**: usage/balance reads (`apiGetJson`) now use `fetchWithHostFailover` across both hosts. It used to
+> call only `www.xiaohuanxiong.com`; since 2027-01 the WAF answers that host's points endpoints with 403
+> (`x-tt-system-error: 3`) while the bare domain serves them, leaving usage windows (and routing's `runsOutAt`) empty.
 
 
 > **Unofficial, and the account risk is yours.** SenseTime acts on accounts it sees used outside its own client: it has answered with a temporary restriction ("检测到异常调用或非官方客户端访问", code `200109`), and since 2026-12-23 users report accounts whose every chat is refused (403, code `200114`), Raccoon's own desktop client included ([#2917](https://github.com/magpie-community/plugins/issues/2917)). The plugin can't undo either. Use an account you can afford to lose.

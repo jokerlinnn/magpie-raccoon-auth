@@ -12,6 +12,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "no
 import { homedir, release } from "node:os"
 import { dirname, join } from "node:path"
 import { claimDailyPoints } from "./claim-worker.mjs"
+import { fetchWithHostFailover } from "./host-failover.mjs"
 
 const PROVIDER_ID = "raccoon"
 // Exact short ids measured with magpie#7668's double-reasoning 400:
@@ -1463,7 +1464,11 @@ function rewriteSseModel(res, requestedModel, signInHeader) {
 // ---- Usage, Check-in & Onboarding -------------------------------------------
 
 async function apiGetJson(path, token, extraHeaders = {}, method = "GET") {
-  const res = await fetch(`${mainOrigin()}${path}`, {
+  // The WAF in front of www and the bare domain flips which Host it turns away
+  // (plugins#2429, 2027-01: www's points endpoints answered 403 with
+  // x-tt-system-error: 3 while the bare domain served them). Fail over between
+  // the two so usage/balance reads survive either direction.
+  const res = await fetchWithHostFailover(`${mainOrigin()}${path}`, {
     method,
     headers: {
       Accept: "application/json",

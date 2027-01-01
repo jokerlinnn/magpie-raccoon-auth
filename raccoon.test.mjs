@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { RaccoonAuthPlugin, _internal } from "./index.mjs"
+import { resetHostFailoverCache } from "./host-failover.mjs"
 
 function fakeJwt(claims) {
   const h = Buffer.from(JSON.stringify({ alg: "HS256", typ: "JWT" })).toString("base64url")
@@ -33,6 +34,7 @@ afterEach(() => {
     tempDir = null
   }
   delete process.env.RACCOON_MAIN_SITE_URL
+  delete process.env.RACCOON_FALLBACK_SITE_URL
   delete process.env.RACCOON_BOX_AGENT_CONFIG_DIR
   delete process.env.RACCOON_TOP_BALANCE_FILE
   delete process.env.RACCOON_AUTO_CLAIM
@@ -3230,6 +3232,53 @@ test("the site is www.xiaohuanxiong.com, which a WAF serves where it turns the b
   const again = {}
   await hooks.config(again)
   expect(again.provider.raccoon.api).toBe("https://xiaohuanxiong.com/api/web/llm/v2")
+})
+
+test("fork: usage reads fail over when the WAF blocks the main host (points 403 on www)", async () => {
+  // 2027-01: www's points endpoints answered 403 x-tt-system-error: 3 while the
+  // bare domain served them; apiGetJson must follow the other host.
+  const validTok = fakeJwt({ iss: "74350b", name: "Mason", exp: Math.floor(Date.now() / 1000) + 3600 })
+  const now = Date.now()
+  const items = [
+    { bill_id: "d0", biz_type: "daily_grant", event_name: "每日积分发放", points: 300, expire_at: iso(now + 3_600_000) },
+    { bill_id: "r1", biz_type: "reward_grant", points: 9000 },
+  ]
+  startServer({
+    "GET /api/web/points/v1/balance": () =>
+      Response.json({ code: 0, data: { available_points: 9300, daily_points: 300, reward_points: 9000, monthly_points: 0, topup_points: 0 } }),
+    "GET /api/web/auth/v1/entitlement_info": () => Response.json({ code: 0, data: {} }),
+    "GET /api/web/points/v1/bills": () => Response.json({ code: 0, data: { items } }),
+  })
+  const fake = `http://127.0.0.1:${server.port}`
+  const main = "https://www.xiaohuanxiong.com"
+  const prevMain = process.env.RACCOON_MAIN_SITE_URL
+  const prevFallback = process.env.RACCOON_FALLBACK_SITE_URL
+  const realFetch = globalThis.fetch
+  const hits = []
+  process.env.RACCOON_MAIN_SITE_URL = main
+  process.env.RACCOON_FALLBACK_SITE_URL = fake
+  globalThis.fetch = async (input, init = {}) => {
+    const origin = new URL(String(input)).origin
+    hits.push(origin)
+    if (origin === main) {
+      return new Response("", { status: 403, headers: { "x-tt-system-error": "3" } })
+    }
+    return realFetch(input, init)
+  }
+  try {
+    const hooks = await RaccoonAuthPlugin({ client: {} })
+    const u = await hooks.auth.usage(async () => ({ type: "oauth", access: validTok, refresh: "rt1", expires: Date.now() + 3_600_000 }))
+    expect(u.windows.find((w) => w.name === "Credits")).toMatchObject({ runsOutAt: at(now + 3_600_000) })
+    expect(hits).toContain(main)
+    expect(hits).toContain(fake)
+  } finally {
+    globalThis.fetch = realFetch
+    if (prevMain === undefined) delete process.env.RACCOON_MAIN_SITE_URL
+    else process.env.RACCOON_MAIN_SITE_URL = prevMain
+    if (prevFallback === undefined) delete process.env.RACCOON_FALLBACK_SITE_URL
+    else process.env.RACCOON_FALLBACK_SITE_URL = prevFallback
+    resetHostFailoverCache()
+  }
 })
 
 
